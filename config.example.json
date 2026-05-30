@@ -1,0 +1,13 @@
+{
+  "model": "gpt-4o-mini",
+  "api_key": "YOUR_API_KEY",
+  "base_url": "https://api.openai.com/v1",
+  "timeout_seconds": 120,
+  "max_steps": 8,
+  "system_prompt": "You are a helpful terminal agent. Use tools when needed, keep file operations safe, and explain your work clearly.",
+  "skills_dir": "skills",
+  "allow_paths": [
+    "."
+  ],
+  "default_headers": {}
+}
