@@ -1,9 +1,11 @@
-"""Built-in tools for file operations."""
+"""Built-in tools for file operations and controlled command execution."""
 
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,11 @@ def _is_relative_to(path: Path, parent: Path) -> bool:
 class ToolContext:
     workspace_root: Path
     allowed_roots: list[Path]
+    command_execution_enabled: bool = False
+    command_working_directory: Path | None = None
+    command_timeout_seconds: int = 30
+    command_max_output_chars: int = 4000
+    command_allowlist: list[str] | None = None
 
     def resolve_path(self, raw_path: str) -> Path:
         candidate = Path(raw_path)
@@ -35,6 +42,12 @@ class ToolContext:
 
 def _json_result(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def _truncate_text(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars] + "\n...[truncated]..."
 
 
 BUILTIN_TOOLS: list[dict[str, Any]] = [
@@ -143,6 +156,24 @@ BUILTIN_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_command",
+            "description": "Run a terminal command inside the configured working directory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Command line to execute.",
+                    }
+                },
+                "required": ["command"],
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 
@@ -214,6 +245,48 @@ def execute_builtin_tool(name: str, arguments: dict[str, Any], context: ToolCont
                 "is_file": path.is_file(),
                 "is_dir": path.is_dir(),
                 "size": stat.st_size,
+            }
+        )
+
+    if name == "run_command":
+        if not context.command_execution_enabled:
+            raise PermissionError("Command execution is disabled in config.")
+        if context.command_working_directory is None:
+            raise ValueError("Command working directory is not configured.")
+
+        command = str(arguments["command"]).strip()
+        if not command:
+            raise ValueError("Command cannot be empty.")
+
+        parts = shlex.split(command, posix=False)
+        if not parts:
+            raise ValueError("Command cannot be empty.")
+
+        executable = parts[0].strip('"').strip("'").lower()
+        allowlist = [item.lower() for item in (context.command_allowlist or [])]
+        if allowlist and executable not in allowlist:
+            raise PermissionError(
+                f"Command `{parts[0]}` is not in command_allowlist: {context.command_allowlist}"
+            )
+
+        completed = subprocess.run(
+            command,
+            cwd=str(context.command_working_directory),
+            capture_output=True,
+            text=True,
+            timeout=context.command_timeout_seconds,
+            shell=True,
+        )
+        stdout = _truncate_text(completed.stdout, context.command_max_output_chars)
+        stderr = _truncate_text(completed.stderr, context.command_max_output_chars)
+        return _json_result(
+            {
+                "status": "ok" if completed.returncode == 0 else "error",
+                "command": command,
+                "cwd": str(context.command_working_directory),
+                "returncode": completed.returncode,
+                "stdout": stdout,
+                "stderr": stderr,
             }
         )
 

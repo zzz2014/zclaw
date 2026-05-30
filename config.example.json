@@ -9,5 +9,13 @@
   "allow_paths": [
     "."
   ],
-  "default_headers": {}
+  "default_headers": {},
+  "persist_history": true,
+  "history_dir": ".agent_sessions",
+  "session_id": "default",
+  "command_execution_enabled": true,
+  "command_timeout_seconds": 30,
+  "command_max_output_chars": 4000,
+  "command_working_directory": ".",
+  "command_allowlist": []
 }

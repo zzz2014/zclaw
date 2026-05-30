@@ -7,7 +7,9 @@
 - 通过配置文件接入 OpenAI 格式兼容 API
 - 支持用户自行修改 `Base URL`、`API Key`、`model`、超时时间等参数
 - 内置基础文件操作能力
+- 内置受控命令执行能力
 - 支持通过新增 Python 模块的方式导入 Skills
+- 支持会话历史持久化与恢复
 - 尽量减少第三方库依赖
 - 附带示例配置、示例 Skill、基本测试和详细说明
 
@@ -25,12 +27,14 @@
 │  ├─ agent.py
 │  ├─ client.py
 │  ├─ config.py
+│  ├─ history.py
 │  ├─ skill_loader.py
 │  └─ tools.py
 ├─ skills
 │  ├─ __init__.py
 │  └─ text_summary.py
 └─ tests
+   ├─ __init__.py
    └─ test_smoke.py
 ```
 
@@ -47,7 +51,9 @@
 - `make_directory`：创建目录
 - `delete_path`：删除文件或目录
 - `stat_path`：读取路径元信息
+- `run_command`：在受控工作目录中执行终端命令
 - 动态导入 `skills/*.py` 中的自定义 Skill
+- 会话历史自动保存到本地 JSON 文件
 
 ### 2.2 OpenAI 兼容接口支持
 
@@ -114,7 +120,21 @@ python agent.py --config config.json --prompt "请列出当前目录并说明有
 - `/tools`：查看当前可用工具
 - `/skills`：查看当前已加载 Skill
 - `/reload-skills`：重新加载 Skills
+- `/history-info`：查看当前会话历史信息
+- `/clear-history`：清除当前会话历史
 - `/exit` 或 `/quit`：退出
+
+### 4.5 指定会话 ID
+
+```powershell
+python agent.py --config config.json --session-id work-001
+```
+
+### 4.6 启动前清空历史
+
+```powershell
+python agent.py --config config.json --session-id work-001 --clear-history
+```
 
 ## 5. 配置文件说明
 
@@ -134,7 +154,15 @@ python agent.py --config config.json --prompt "请列出当前目录并说明有
   "allow_paths": [
     "."
   ],
-  "default_headers": {}
+  "default_headers": {},
+  "persist_history": true,
+  "history_dir": ".agent_sessions",
+  "session_id": "default",
+  "command_execution_enabled": true,
+  "command_timeout_seconds": 30,
+  "command_max_output_chars": 4000,
+  "command_working_directory": ".",
+  "command_allowlist": []
 }
 ```
 
@@ -176,6 +204,38 @@ python agent.py --config config.json --prompt "请列出当前目录并说明有
   - 额外 HTTP 请求头
   - 如果某个兼容服务要求附加 Header，可以在这里配置
 
+- `persist_history`
+  - 是否启用会话历史持久化
+  - 为 `true` 时，Agent 会在每轮成功对话后把历史保存到本地
+
+- `history_dir`
+  - 会话历史保存目录
+  - 默认值为 `.agent_sessions`
+
+- `session_id`
+  - 当前会话 ID
+  - 不同 `session_id` 会对应不同历史文件
+
+- `command_execution_enabled`
+  - 是否允许 Agent 执行终端命令
+  - 如不需要，建议改为 `false`
+
+- `command_timeout_seconds`
+  - 命令执行超时时间，单位秒
+
+- `command_max_output_chars`
+  - 命令输出最大保留字符数
+  - 超出部分会被截断
+
+- `command_working_directory`
+  - 命令执行的工作目录
+  - 必须位于 `allow_paths` 白名单内
+
+- `command_allowlist`
+  - 可选的命令白名单
+  - 为空时表示不限制具体命令名
+  - 如果填写，例如 `["python", "dir", "type"]`，则只有这些命令允许执行
+
 ### 5.2 常见改法
 
 #### 切换 Base URL
@@ -209,6 +269,38 @@ Windows PowerShell 中设置：
 ```powershell
 $env:OPENAI_API_KEY="YOUR_API_KEY"
 python agent.py --config config.json
+```
+
+#### 关闭命令执行
+
+```json
+{
+  "command_execution_enabled": false
+}
+```
+
+#### 开启多会话历史
+
+```json
+{
+  "persist_history": true,
+  "history_dir": ".agent_sessions",
+  "session_id": "project-a"
+}
+```
+
+也可以直接通过命令行覆盖：
+
+```powershell
+python agent.py --config config.json --session-id project-a
+```
+
+#### 为命令执行设置白名单
+
+```json
+{
+  "command_allowlist": ["python", "cmd"]
+}
 ```
 
 ## 6. Skill 开发说明
@@ -288,6 +380,40 @@ Agent 的文件操作受 `allow_paths` 限制。
 
 也就是说，只有白名单路径内的文件和目录才允许被读写删除。这样可以减少模型误操作其他目录的风险。
 
+### 7.4 命令执行策略
+
+Agent 现在支持 `run_command` 工具，但默认仍然是“受控执行”，不是无限制 Shell。
+
+当前控制项包括：
+
+- 由 `command_execution_enabled` 控制是否开启
+- 在 `command_working_directory` 中执行
+- `command_working_directory` 必须位于 `allow_paths` 中
+- 由 `command_timeout_seconds` 控制最长执行时间
+- 由 `command_max_output_chars` 限制输出长度
+- 可通过 `command_allowlist` 做命令白名单限制
+
+建议在生产环境中：
+
+- 关闭命令执行，或者
+- 配置严格白名单
+
+### 7.5 会话历史持久化
+
+如果启用了 `persist_history`，则 Agent 会把成功对话后的消息保存到：
+
+```text
+{history_dir}/{session_id}.json
+```
+
+这样在下次使用同一个 `session_id` 启动时，会自动恢复之前的上下文。
+
+适用场景：
+
+- 长任务连续处理
+- 多次启动后保留上下文
+- 不同任务使用不同会话 ID 隔离历史
+
 ## 8. 测试与检查
 
 ### 8.1 语法检查
@@ -312,12 +438,14 @@ python -m unittest discover -s tests -v
 - Skill 自动加载
 - 文件读写能力
 - 路径白名单限制
+- 命令执行工具
+- 会话历史保存与恢复
 
 ## 9. 已知限制
 
 - 当前使用的是非流式输出
 - 当前没有实现多轮会话历史持久化
-- 当前没有实现 Shell 命令执行能力
+- 命令执行能力当前仍然是受控版本，不是完整终端代理
 - 当前没有实现复杂审批机制
 - 依赖模型正确理解并调用工具
 - 不同 OpenAI 兼容平台在响应字段细节上可能略有差异

@@ -21,13 +21,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--prompt",
         help="Run a single prompt and exit.",
     )
+    parser.add_argument(
+        "--session-id",
+        help="Override session_id from config for history persistence.",
+    )
+    parser.add_argument(
+        "--clear-history",
+        action="store_true",
+        help="Clear the current session history before running.",
+    )
     return parser
 
 
 def print_banner(agent: TerminalAgent) -> None:
     print("Minimal Python Agent")
-    print("Commands: /exit, /quit, /reload-skills, /skills, /tools")
+    print("Commands: /exit, /quit, /reload-skills, /skills, /tools, /history-info, /clear-history")
     print(f"Loaded skills: {', '.join(sorted(agent.skills)) if agent.skills else '(none)'}")
+    print(f"Session: {agent.history_info()['session_id']}")
 
 
 def interactive_loop(agent: TerminalAgent) -> int:
@@ -55,6 +65,19 @@ def interactive_loop(agent: TerminalAgent) -> int:
             names = [item["function"]["name"] for item in agent.available_tools()]
             print(", ".join(names))
             continue
+        if user_input == "/history-info":
+            info = agent.history_info()
+            print(
+                f"session_id={info['session_id']}, "
+                f"message_count={info['message_count']}, "
+                f"persist_history={info['persist_history']}, "
+                f"history_path={info['history_path']}"
+            )
+            continue
+        if user_input == "/clear-history":
+            agent.clear_history()
+            print("Session history cleared.")
+            continue
 
         try:
             answer = agent.ask(user_input)
@@ -70,11 +93,15 @@ def main() -> int:
 
     config_path = Path(args.config).resolve()
     config = load_config(config_path)
+    if args.session_id:
+        config.session_id = args.session_id
     agent = TerminalAgent(
         config=config,
         workspace_root=Path.cwd(),
         config_dir=config_path.parent,
     )
+    if args.clear_history:
+        agent.clear_history()
 
     if args.prompt:
         print(agent.ask(args.prompt))

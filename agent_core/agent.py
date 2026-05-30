@@ -8,6 +8,7 @@ from typing import Any
 
 from .client import OpenAICompatibleClient
 from .config import AgentConfig
+from .history import SessionStore
 from .skill_loader import SkillLoader
 from .tools import BUILTIN_TOOLS, ToolContext, execute_builtin_tool
 
@@ -22,20 +23,61 @@ class TerminalAgent:
         self.client = OpenAICompatibleClient(config)
         self.skill_loader = SkillLoader(config.resolved_skills_dir(self.config_dir))
         self.skills = self.skill_loader.load_all()
+        allowed_roots = config.resolved_allow_paths(self.config_dir)
+        command_working_directory = config.resolved_command_working_directory(self.config_dir)
+        if not any(
+            command_working_directory == root or command_working_directory.is_relative_to(root)
+            for root in allowed_roots
+        ):
+            allowed = ", ".join(str(item) for item in allowed_roots)
+            raise ValueError(
+                "command_working_directory must stay inside allow_paths. "
+                f"Got {command_working_directory}. Allowed: {allowed}"
+            )
+
         self.tool_context = ToolContext(
             workspace_root=self.workspace_root,
-            allowed_roots=config.resolved_allow_paths(self.config_dir),
+            allowed_roots=allowed_roots,
+            command_execution_enabled=config.command_execution_enabled,
+            command_working_directory=command_working_directory,
+            command_timeout_seconds=config.command_timeout_seconds,
+            command_max_output_chars=config.command_max_output_chars,
+            command_allowlist=config.command_allowlist,
         )
+        self.session_store = SessionStore(
+            base_dir=config.resolved_history_dir(self.config_dir),
+            session_id=config.session_id,
+            enabled=config.persist_history,
+        )
+        self.history_messages = self.session_store.load()
 
     def available_tools(self) -> list[dict[str, Any]]:
-        return BUILTIN_TOOLS + [skill.to_tool_spec() for skill in self.skills.values()]
+        tools = BUILTIN_TOOLS
+        if not self.config.command_execution_enabled:
+            tools = [
+                item for item in BUILTIN_TOOLS if item["function"]["name"] != "run_command"
+            ]
+        return tools + [skill.to_tool_spec() for skill in self.skills.values()]
 
     def reload_skills(self) -> None:
         self.skills = self.skill_loader.load_all()
 
+    def clear_history(self) -> None:
+        self.history_messages = []
+        self.session_store.clear()
+
+    def history_info(self) -> dict[str, Any]:
+        return {
+            "session_id": self.config.session_id,
+            "history_path": str(self.session_store.path),
+            "message_count": len(self.history_messages),
+            "persist_history": self.config.persist_history,
+        }
+
     def ask(self, user_text: str) -> str:
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.config.system_prompt},
+            *self.history_messages,
             {"role": "user", "content": user_text},
         ]
 
@@ -52,6 +94,8 @@ class TerminalAgent:
             messages.append(assistant_payload)
 
             if not tool_calls:
+                self.history_messages = messages[1:]
+                self.session_store.save(self.history_messages)
                 return self._extract_text(message.get("content"))
 
             for tool_call in tool_calls:
